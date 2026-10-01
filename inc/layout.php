@@ -30,7 +30,7 @@
             $body_class[] = "is_test";
         } elseif (isset($_GET['baseClass']) && strtolower($_GET['baseClass']) == "ilexercisehandlergui") {
             $body_class[] = "is_excercise";
-        } elseif (strtolower($_GET['cmdClass']) == "ilusercertificategui") {
+        } elseif (isset($_GET['cmdClass']) && strtolower($_GET['cmdClass']) == "ilusercertificategui") {
             $body_class[] = "is_certificate";
         } else {
             $body_class[] = "is_page";
@@ -163,7 +163,11 @@
         } else {
             $obj_id = $DIC->ctrl()->getContextObjId();
         }
-        $style_id = ilObjStyleSheet::lookupObjectStyle($obj_id);
+
+        // getContextObjId() returns null when there's no object context at all
+        // (e.g. the login page, or crawler traffic hitting a bare command) -
+        // there's no style to look up in that case.
+        $style_id = empty($obj_id) ? null : ilObjStyleSheet::lookupObjectStyle($obj_id);
 
         if (! empty($style_id)) {
             $query  = "SELECT * FROM style_parameter WHERE ";

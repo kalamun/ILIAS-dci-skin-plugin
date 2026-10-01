@@ -122,15 +122,16 @@ class dciSkin_tabs
     {
         $current_ref_id = $ref_id ?? $_GET['ref_id'];
         $root_course    = static::getRootCourse($current_ref_id);
+        $cache_key      = $root_course['ref_id'] ?? 0;
 
-        $from_cache = dciSkin_cache::get('dciSkin_tabs::getCourseTabs', $root_course['ref_id'] ?? 0);
+        $from_cache = dciSkin_cache::get('dciSkin_tabs::getCourseTabs', $cache_key);
         if (dciSkin_cache::is_valid($from_cache)) {
             return $from_cache;
         }
-            
-        $tabs = static::getChildArray($root_course['ref_id'] ?? 0, $current_ref_id);
 
-        dciSkin_cache::add('dciSkin_tabs::getCourseTabs', $tabs, $ref_id);
+        $tabs = static::getChildArray($cache_key, $current_ref_id);
+
+        dciSkin_cache::add('dciSkin_tabs::getCourseTabs', $tabs, $cache_key);
 
         return $tabs;
     }
@@ -378,7 +379,8 @@ class dciSkin_tabs
             );
             $page_content = $db->fetchAssoc($res)["content"] ?? null;
             if (empty($page_content)) {
-                dciSkin_cache::add('dciSkin_tabs::getH1', "", $obj_id);
+                /* pure page content, not LP-dependent - safe to cache for a long time */
+                dciSkin_cache::add('dciSkin_tabs::getH1', "", $obj_id, false, 604800);
                 return "";
             }
         }
@@ -393,7 +395,7 @@ class dciSkin_tabs
         $finder   = new DOMXPath($dom);
         $first_h1 = $finder->query('//Paragraph[contains(@Characteristic, "Headline1")]')[0];
         if (! empty($first_h1)) {
-            dciSkin_cache::add('dciSkin_tabs::getH1', $first_h1->textContent, $obj_id);
+            dciSkin_cache::add('dciSkin_tabs::getH1', $first_h1->textContent, $obj_id, false, 604800);
             return $first_h1->textContent;
         }
 

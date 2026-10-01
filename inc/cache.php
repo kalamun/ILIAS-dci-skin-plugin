@@ -1,61 +1,97 @@
 <?php
+
+use ILIAS\Cache\Container\Request;
+use ILIAS\Refinery\Custom\Transformation;
+
 /**
- * Store and retrieve precomputed data from the caching system
+ * Store and retrieve precomputed data from ILIAS's global cache service ($DIC->globalCache()),
+ * so cache hits are served in-memory/APCu instead of a SQL round trip.
+ *
+ * isForced() is true so this container works even if the admin never added "dci_skin" to the
+ * cache service's activated-containers allowlist; the dci_cache_enabled plugin setting (toggled
+ * from the DciSkin config screen) is the single on/off switch callers are expected to use.
  */
-
-class dciSkin_cache
+class dciSkin_cache implements Request
 {
-    private static $table_name                 = "dci_cache";
-    private static $db                         = false;
-    private static $user                       = false;
-    private static $cache_enabled              = false;
-    private static $cache_invalid_return_value = "cache-null-return";
-    private static $expiration_timeframe       = 604800; // one week
-    private static $force_refresh              = [];
+    private const CONTAINER_KEY               = 'dci_skin';
+    private const CACHE_INVALID_RETURN_VALUE  = "cache-null-return";
+    /* most cached entries embed per-user learning-progress/completion data, so keep this short */
+    private const DEFAULT_TTL                 = 900; // 15 minutes
 
-    public static function construct()
+    private static ?self $instance = null;
+
+    private $cache         = null;
+    private $user          = false;
+    private bool $cache_enabled = false;
+    private array $force_refresh = [];
+
+    public function getContainerKey(): string
     {
-        global $DIC;
-        self::$user          = $DIC->user();
-        self::$db            = $DIC->database();
-        self::$cache_enabled = filter_var($DIC['ilias']->getSetting("dci_cache_enabled"), FILTER_VALIDATE_BOOLEAN);
+        return self::CONTAINER_KEY;
+    }
+
+    public function isForced(): bool
+    {
+        return true;
+    }
+
+    private static function instance(): self
+    {
+        if (self::$instance === null) {
+            global $DIC;
+            $self = new self();
+            try {
+                $self->user          = $DIC->user();
+                $self->cache         = $DIC->globalCache()->get($self);
+                $self->cache_enabled = filter_var($DIC['ilias']->getSetting("dci_cache_enabled"), FILTER_VALIDATE_BOOLEAN);
+            } catch (\Throwable $e) {
+                error_log('[DciSkin] cache init failed: ' . $e->getMessage());
+                $self->cache_enabled = false;
+            }
+            self::$instance = $self;
+        }
+
+        return self::$instance;
     }
 
     public static function purgeCache(): bool
     {
-        self::construct();
-        $sql     = "TRUNCATE `" . self::$table_name . "`";
-        $results = self::$db->query($sql);
-        return ! empty($results);
+        $self = self::instance();
+
+        try {
+            $self->cache->flush();
+            return true;
+        } catch (\Throwable $e) {
+            error_log('[DciSkin] cache::purgeCache() failed: ' . $e->getMessage());
+            return false;
+        }
     }
 
     private function get_user_id($user_id = false)
     {
         if ($user_id === false) {
-            return self::$user->getId();
+            return $this->user ? $this->user->getId() : 0;
         }
         return $user_id;
     }
 
-    private function get_current_page_type()
+    private function build_key($type, $object_id, $user_id): string
     {
-        if (strtolower($_GET['baseClass']) == 'ilrepositorygui' && strtolower($_GET['cmdClass']) == 'ilrepositorygui') {
-            return ['type' => 'page', 'object_id' => $_GET['ref_id']];
-        }
+        return sha1($type . '|' . $object_id . '|' . $this->get_user_id($user_id));
     }
 
     /* main function to trigger caching on specific scenarios */
     public static function on_loading_page()
     {
-        if (empty(self::$cache_enabled)) {
+        $self = self::instance();
+
+        if (empty($self->cache_enabled)) {
             return;
         }
 
-        $scenario = self::get_current_page_type();
-
         /* after having closed the course modal */
         if (! empty($_GET['reloadCard'])) {
-            self::$force_refresh = [
+            $self->force_refresh = [
                 'dciSkin_tabs::getCourseTabs'  => true,
                 'dciSkin_tabs::getCardsOnPage' => true,
             ];
@@ -65,10 +101,6 @@ class dciSkin_cache
     /* main function to trigger caching on once everything has already been processed */
     public static function after_loading_page()
     {
-/*         var_dump($_GET);
-        var_dump($_POST);
-        die();
- */
         /* before adding a user to a course */
         if (strtolower($_GET['cmdClass'] ?? '') == 'ilrepositorysearchgui'
             && ($_GET['cmd'] ?? '') == 'post'
@@ -78,89 +110,63 @@ class dciSkin_cache
         ) {
 
         }
-        // http://192.168.1.100/ilias.php?ref_id=95&cmdClass=ilrepositorysearchgui&cmd=post&cmdNode=wk:lq:8p:wp&baseClass=ilrepositorygui&rtoken=193689a5cd3e7fb5cbc215d9210b1ed0
-        // POST user_login=DCI-TEST1&user_type=310&cmd%5BaddUserFromAutoComplete%5D=Add
     }
 
-    public static function add($type, $value, $object_id = 0, $user_id = false): bool
+    /**
+     * @param int|null $ttl seconds before this entry expires; defaults to DEFAULT_TTL
+     */
+    public static function add($type, $value, $object_id = 0, $user_id = false, $ttl = null): bool
     {
-        self::construct();
+        $self = self::instance();
 
-        if (empty(self::$cache_enabled)) {
+        if (empty($self->cache_enabled)) {
             return false;
         }
 
-        $user_id = self::get_user_id($user_id);
-
-        $entry = self::get($type, $object_id, $user_id, true/* ignore expiration */);
-
-        if (! self::is_valid($entry)) {
-            $result = self::$db->manipulateF(
-                "INSERT INTO `" . self::$table_name . "` (`value`, `updated_at`, `type`, `object_id`, `user_id`) VALUES(%s, NOW(), %s, %d, %d)",
-                [
-                    'text',
-                    'text',
-                    'integer',
-                    'integer',
-                ], [
-                    self::$db->escape(serialize($value)),
-                    self::$db->escape($type),
-                    $object_id,
-                    $user_id,
-                ]
-            );
-        } else {
-            $result = self::$db->manipulateF(
-                "UPDATE `" . self::$table_name . "` SET `value` = %s, `updated_at` = NOW() WHERE `type` = %s AND object_id = %d AND user_id = %d",
-                [
-                    'text',
-                    'text',
-                    'integer',
-                    'integer',
-                ], [
-                    self::$db->escape(serialize($value)),
-                    self::$db->escape($type),
-                    $object_id,
-                    $user_id,
-                ]
-            );
+        if (isset($self->force_refresh[$type])) {
+            unset($self->force_refresh[$type]);
         }
 
-        return ! empty($result);
+        try {
+            $self->cache->set($self->build_key($type, $object_id, $user_id), $value, $ttl ?? self::DEFAULT_TTL);
+            return true;
+        } catch (\Throwable $e) {
+            error_log('[DciSkin] cache::add() failed: ' . $e->getMessage());
+            return false;
+        }
     }
 
-    public static function get($type, $object_id = 0, $user_id = false, $ignore_expiration = false)
+    public static function get($type, $object_id = 0, $user_id = false)
     {
-        if (empty(self::$cache_enabled)) {
-            return self::$cache_invalid_return_value;
+        $self = self::instance();
+
+        if (empty($self->cache_enabled)) {
+            return self::CACHE_INVALID_RETURN_VALUE;
         }
 
-        if (! $ignore_expiration && isset(self::$force_refresh[$type])) {
-            unset(self::$force_refresh[$type]);
-            return self::$cache_invalid_return_value;
+        if (isset($self->force_refresh[$type])) {
+            unset($self->force_refresh[$type]);
+            return self::CACHE_INVALID_RETURN_VALUE;
         }
 
-        self::construct();
-        $user_id = self::get_user_id($user_id);
+        try {
+            $key = $self->build_key($type, $object_id, $user_id);
+            if (! $self->cache->has($key)) {
+                return self::CACHE_INVALID_RETURN_VALUE;
+            }
 
-        $object_id = $object_id ?? 0;
-
-        $expiration_datetime = $ignore_expiration ? '1970-01-01 01:00:00' : date('Y-m-d H:i:s', time() - self::$expiration_timeframe);
-
-        $sql = "SELECT * FROM `" . self::$table_name . "` WHERE `type` = " . self::$db->quote($type, "text") . " AND object_id = " . self::$db->quote($object_id, "integer") . " AND user_id = " . self::$db->quote($user_id, "integer") . " AND `updated_at` > '" . $expiration_datetime . "' LIMIT 1";
-
-        $results = self::$db->query($sql);
-        $entry   = $results->fetch(ilDBConstants::FETCHMODE_OBJECT);
-        if (! empty($entry->value)) {
-            return unserialize($entry->value);
+            $value = $self->cache->get($key, new Transformation(fn($data) => $data));
+        } catch (\Throwable $e) {
+            error_log('[DciSkin] cache::get() failed: ' . $e->getMessage());
+            return self::CACHE_INVALID_RETURN_VALUE;
         }
 
-        return self::$cache_invalid_return_value;
+        return $value ?? self::CACHE_INVALID_RETURN_VALUE;
     }
 
     public static function is_valid($value)
     {
-        return $value !== self::$cache_invalid_return_value;
+        return $value !== self::CACHE_INVALID_RETURN_VALUE;
     }
 
 }
