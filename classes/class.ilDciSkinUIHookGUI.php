@@ -6,6 +6,7 @@ require_once __DIR__ . "/../inc/layout.php";
 require_once __DIR__ . "/../inc/tabs.php";
 require_once __DIR__ . "/../inc/menu.php";
 require_once __DIR__ . "/../inc/cache.php";
+require_once __DIR__ . "/../inc/inbox.php";
 
 /**
  * Class ilDciSkinUIHookGUI
@@ -219,6 +220,13 @@ class ilDciSkinUIHookGUI extends ilUIHookPluginGUI
                     $html = dciSkin_footer::apply($html);
                 }
 
+                /* inbox */
+                if ($a_part == "template_show"
+                    && ($base_class === "ilmailgui"
+                        || (isset($_GET['cmdClass']) && strtolower((string) $_GET['cmdClass']) == "ilmailfoldergui"))) {
+                    $html = dciSkin_inbox::stylize_inbox_page($html);
+                }
+                
                 if ($a_part == "template_load") {
                     // Each call is independently guarded: a failure building the
                     // course-menu sidebar (which does DB/XML work per child object)
