@@ -252,7 +252,7 @@ class dciSkin_tabs
                     "cards_mandatory" => count($cards_mandatory),
                     "cards_completed" => count($cards_completed),
                     "completed"       => $is_completed,
-                    "show_anchors"    => count($childs) == 0 && $tab['parent'] == $root_course['ref_id'],
+                    "show_anchors"    => count($childs) == 0 && (empty($tab['parent']) ||  $tab['parent'] == $root_course['ref_id']),
                     "childs"          => $childs,
                 ];
             }
