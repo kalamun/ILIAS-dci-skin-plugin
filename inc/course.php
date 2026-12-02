@@ -28,29 +28,90 @@ class dciCourse
             $sql    = "SELECT * FROM `ut_lp_collections` WHERE obj_id=" . $ilDB->quote($course_obj_id, "integer") . " AND active=1 AND lpmode=" . $ilDB->quote(ilLPObjSettings::LP_MODE_COLLECTION);
             $result = $ilDB->query($sql);
 
-            while ($row = $ilDB->fetchAssoc($result)) {
-                $ref_id = $row['item_id'];
-                $obj    = ilObjectFactory::getInstanceByRefId($row['item_id'], false);
-                if (empty($obj)) {
+            $rows = $ilDB->fetchAll($result);
+            if (count($rows) > 0) {
+                // object ids from the object data cache, in one query (no full objects)
+                $DIC['ilObjDataCache']->preloadReferenceCache(array_map('intval', array_column($rows, 'item_id')));
+            }
+
+            $with_lp = [];
+            foreach ($rows as $row) {
+                $obj_id = (int) ilObject::_lookupObjId((int) $row['item_id']);
+                if (empty($obj_id) || ilObject::_lookupType($obj_id) === '') {
                     continue;
                 }
 
-                $obj_id = $obj->getId();
-
                 $obj_lp = ilObjectLP::getInstance($obj_id);
                 $mode   = $obj_lp->getCurrentMode();
+                if ($mode <= 6) {
+                    $with_lp[] = $obj_id;
+                }
 
                 $objects[] = [
                     "ref_id"    => $row['item_id'],
                     "obj_id"    => $obj_id,
-                    "completed" => $mode <= 6 ? ilLPStatusCollection::_hasUserCompleted($obj_id, $ilUser->getId()) : false,
+                    "completed" => false,
                 ];
+            }
+
+            // learning progress of all the objects at once
+            $completed = self::lookup_completed($with_lp, (int) $ilUser->getId());
+            foreach ($objects as $i => $object) {
+                if (isset($completed[$object['obj_id']])) {
+                    $objects[$i]['completed'] = $completed[$object['obj_id']];
+                }
             }
         }
 
         dciSkin_cache::add('dciCourse::get_mandatory_objects', $objects, $course_obj_id);
 
         return $objects;
+    }
+
+    /**
+     * "Completed" learning progress status of the user for several objects, in
+     * one query (same result as ilLPStatus::_hasUserCompleted()). Missing or
+     * outdated statuses are computed by ILIAS, one by one, as before.
+     * Memorised per request.
+     * @return array<int, bool> obj_id => completed
+     */
+    public static function lookup_completed(array $obj_ids, int $user_id): array
+    {
+        static $memo = [];
+
+        global $DIC;
+        $ilDB = $DIC->database();
+
+        $obj_ids = array_values(array_unique(array_map('intval', $obj_ids)));
+        $result  = [];
+        $missing = [];
+        foreach ($obj_ids as $obj_id) {
+            if (isset($memo[$user_id][$obj_id])) {
+                $result[$obj_id] = $memo[$user_id][$obj_id];
+            } else {
+                $missing[] = $obj_id;
+            }
+        }
+
+        if (count($missing) > 0) {
+            $set = $ilDB->query(
+                "SELECT obj_id, status FROM ut_lp_marks WHERE status_dirty = " . $ilDB->quote(0, "integer")
+                . " AND usr_id = " . $ilDB->quote($user_id, "integer")
+                . " AND " . $ilDB->in("obj_id", $missing, false, "integer")
+            );
+            while ($row = $ilDB->fetchAssoc($set)) {
+                $result[(int) $row['obj_id']] = (int) $row['status'] === ilLPStatus::LP_STATUS_COMPLETED_NUM;
+            }
+            foreach ($missing as $obj_id) {
+                if (! isset($result[$obj_id])) {
+                    // no status yet, or outdated: let ILIAS compute it
+                    $result[$obj_id] = ilLPStatus::_hasUserCompleted($obj_id, $user_id);
+                }
+                $memo[$user_id][$obj_id] = $result[$obj_id];
+            }
+        }
+
+        return $result;
     }
 
     /* return true if the given object is mandatory to consider the course as completed */

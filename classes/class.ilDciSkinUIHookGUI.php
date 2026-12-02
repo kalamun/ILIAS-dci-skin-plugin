@@ -13,7 +13,6 @@ require_once __DIR__ . "/../inc/inbox.php";
  * @author            Kalamun <rp@kalamun.net>
  * @version $Id$
  * @ingroup ServicesUIComponent
- * @ilCtrl_isCalledBy ilDciSkinUIHookGUI: ilUIPluginRouterGUI, ilAdministrationGUI, ilRepositoryGUI
  */
 
 class ilDciSkinUIHookGUI extends ilUIHookPluginGUI
@@ -26,12 +25,33 @@ class ilDciSkinUIHookGUI extends ilUIHookPluginGUI
     protected $is_tutor = false;
     protected $is_initialized = false;
 
+    /**
+     * ILIAS creates a new instance of this class for every template it loads or
+     * renders (ilUserInterfaceHookPlugin::getUIClassInstance()), i.e. hundreds to
+     * thousands of times per page: the user state (skin, roles) is computed once
+     * per request and shared by all instances.
+     */
+    private static ?array $state = null;
+
     public function __construct()
     {
-        if ($this->is_initialized == true) {
+        if (self::$state !== null) {
+            [$this->is_dci_skin, $this->is_admin, $this->is_tutor, $this->is_initialized, $this->user, $this->ctrl] = self::$state;
             return;
         }
 
+        if ($this->init()) {
+            self::$state = [$this->is_dci_skin, $this->is_admin, $this->is_tutor, $this->is_initialized, $this->user, $this->ctrl];
+        }
+    }
+
+    /**
+     * Computes the user state. Returns true when the result is final for the
+     * request and can be shared (false while the user/ctrl services are not
+     * initialised yet).
+     */
+    private function init(): bool
+    {
         // === Protection 1: wrap cache ===
         try {
             dciSkin_cache::on_loading_page();
@@ -46,22 +66,22 @@ class ilDciSkinUIHookGUI extends ilUIHookPluginGUI
             $this->is_dci_skin = false;
         }
 
-        if (! $this->is_dci_skin) {
-            return;
-        }
-
         // === Protection 2: check DIC stsatus before any access ===
         global $DIC;
         if (! isset($DIC) || ! ($DIC instanceof \ILIAS\DI\Container)) {
-            return;
+            return false;
         }
 
         if (! isset($DIC['ilUser'])) {
-            return;
+            return false;
         }
 
         if (! isset($DIC['ilCtrl'])) {
-            return;
+            return false;
+        }
+
+        if (! $this->is_dci_skin) {
+            return true;
         }
 
         try {
@@ -72,40 +92,36 @@ class ilDciSkinUIHookGUI extends ilUIHookPluginGUI
             if ($user_id <= 0 || $user_id === ANONYMOUS_USER_ID) {
                 // Anonymous users: we keep dci skin enabled for the public functions
                 $this->is_initialized = true;
-                return;
+                return $user_id > 0;
             }
 
             // === Protection 3: wrap RBAC in try/catch ===
             if (! isset($DIC['rbacreview'])) {
                 $this->is_initialized = true;
-                return;
+                return false;
             }
 
-            $rbac_review = $DIC->rbac()->review();
-            $global_roles_of_user = $rbac_review->assignedRoles($user_id);
-            $global_roles = $rbac_review->getGlobalRoles();
-
-            foreach ($global_roles as $role) {
-                if (in_array($role, $global_roles_of_user)) {
-                    try {
-                        $role_obj = new ilObjRole($role);
-                        $title = $role_obj->getTitle();
-                        if ($title === "Administrator") {
-                            $this->is_admin = true;
-                        } elseif ($title === "Tutor") {
-                            $this->is_tutor = true;
-                        }
-                    } catch (\Throwable $e) {
-                        continue;
-                    }
+            // Administrators are recognised by the system role (SYSTEM_ROLE_ID), not
+            // by the role title. ILIAS has no standard global "Tutor" role: the
+            // global role titled exactly "Tutor" created on the DCI platforms is
+            // still recognised by its title, as there is no reliable alternative
+            // (course tutors are local roles and get the learner interface).
+            $global_roles_of_user = $DIC->rbac()->review()->assignedGlobalRoles($user_id);
+            foreach ($global_roles_of_user as $role) {
+                if ((int) $role === (int) SYSTEM_ROLE_ID) {
+                    $this->is_admin = true;
+                } elseif (ilObject::_lookupTitle((int) $role) === "Tutor") {
+                    $this->is_tutor = true;
                 }
             }
 
             $this->is_initialized = true;
+            return true;
 
         } catch (\Throwable $e) {
             error_log('[DciSkin] __construct error: ' . $e->getMessage());
             $this->is_initialized = false;
+            return false;
         }
     }
 
@@ -123,21 +139,31 @@ class ilDciSkinUIHookGUI extends ilUIHookPluginGUI
             return ["mode" => ilUIHookPluginGUI::KEEP, "html" => ""];
         }
 
+        // ilCtrl::redirectToURL() asks the UI hooks to rewrite the target URL: there
+        // is nothing to change, and the redirections below must not run again.
+        if ($a_part === "redirect") {
+            return ["mode" => ilUIHookPluginGUI::KEEP, "html" => ""];
+        }
+
         try {
             global $tpl, $DIC;
-
-            $homepage_url = $DIC['ilias']->getSetting("dci_homepage_url");
 
             $base_class = isset($_GET['baseClass']) ? strtolower((string) $_GET['baseClass']) : '';
             $cmd = isset($_GET['cmd']) ? strtolower((string) $_GET['cmd']) : '';
 
-            if (strpos($homepage_url, "ildashboardgui") === false
+            // ?set_language=xx (language selector): handled once per request, for
+            // every user of the skin (the selector is displayed to everyone).
+            dciSkin_menu::check_for_language_update();
+
+            $homepage_url = dciSkin_layout::get_homepage_url();
+
+            if ($homepage_url !== ""
+                && stripos($homepage_url, "ildashboardgui") === false
                 && $base_class === "ildashboardgui"
                 && $cmd === "jumptoselecteditems") {
-                header('Location: ' . $homepage_url);
-                exit;
-                }
-                
+                $this->ctrl->redirectToURL($homepage_url);
+            }
+
             // Logout page : redirect to login if SAML or OIDC are not enabled
             if ($base_class == "ilstartupgui" && $cmd == "showlogout") {
                 $saml_active = false;
@@ -156,8 +182,35 @@ class ilDciSkinUIHookGUI extends ilUIHookPluginGUI
                 }
 
                 if (! $saml_active && ! $oidc_active) {
-                    header('Location: /login.php?cmd=force_login');
+                    // relative target: ilCtrl prepends ILIAS_HTTP_PATH and ends the request
+                    $this->ctrl->redirectToURL('login.php?cmd=force_login');
                 }
+            }
+
+            // Administrators and tutors keep the standard content, but the layout
+            // placeholders of the skin templates ({SKIN_URI}, {BODY_CLASS},
+            // {DCI_HOMEPAGE_URL}, {LANGUAGE_SELECTOR}, {DCI_COURSE_MENU}) must be
+            // resolved for every user of the skin, otherwise the page has no CSS/JS.
+            if (($this->is_admin || $this->is_tutor) && ! empty($a_par["html"]) && ! $this->ctrl->isAsynch()) {
+                $html = $a_par["html"];
+                if ($a_part == "template_load" || $a_part == "template_show") {
+                    try {
+                        $html = dciSkin_layout::apply_custom_placeholders($html, false);
+                    } catch (\Throwable $e) {
+                        error_log('[DciSkin] apply_custom_placeholders() failed: ' . $e->getMessage());
+                    }
+                }
+                if ($a_part == "template_load") {
+                    try {
+                        $html = dciSkin_tabs::apply_custom_placeholders($html);
+                    } catch (\Throwable $e) {
+                        error_log('[DciSkin] dciSkin_tabs::apply_custom_placeholders() failed: ' . $e->getMessage());
+                    }
+                }
+                if ($html === $a_par["html"]) {
+                    return ["mode" => ilUIHookPluginGUI::KEEP, "html" => ""];
+                }
+                return ["mode" => ilUIHookPluginGUI::REPLACE, "html" => $html];
             }
 
             if (! $this->is_admin && ! $this->is_tutor && ! empty($a_par["html"]) && ! $this->ctrl->isAsynch()) {
@@ -210,8 +263,7 @@ class ilDciSkinUIHookGUI extends ilUIHookPluginGUI
                 if ($a_part == "template_get" && isset($a_par["tpl_id"])
                     && $a_par["tpl_id"] == "components/ILIAS/Container/tpl.container_page.html"
                     && strpos($html, "ilContainerBlock") !== false) {
-                    $html = dciSkin_layout::remove_default_cards($html);
-                    $html = dciSkin_layout::cleanup_dead_code($html);
+                    $html = dciSkin_layout::clean_container_page($html);
                 }
 
                 /* footer */

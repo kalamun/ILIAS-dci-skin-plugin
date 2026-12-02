@@ -7,6 +7,9 @@
 
 use ILIAS\Filesystem\Stream\Streams;
 
+require_once __DIR__ . "/../inc/cache.php";
+require_once __DIR__ . "/../inc/layout.php";
+
 class ilDciSkinConfigGUI extends ilPluginConfigGUI
 {
     const PLUGIN_CLASS_NAME     = ilDciSkinPlugin::class;
@@ -46,12 +49,24 @@ class ilDciSkinConfigGUI extends ilPluginConfigGUI
         $this->ctrl        = $this->dic->ctrl();
         $this->object      = $this->dic->object();
         $this->plugin_path = dirname(__DIR__);
-        $this->plugin_url  = '/Customizing/global/plugins/Services/UIComponent/UserInterfaceHook/DciSkin';
+        $this->plugin_url  = './Customizing/global/plugins/Services/UIComponent/UserInterfaceHook/DciSkin';
     }
 
     public function performCommand(string $cmd): void
     {
         $this->plugin = $this->getPluginObject();
+
+        // Writes only from the form: a POST through the form action (cmd=post),
+        // whose CSRF token (rtoken) is checked by ilCtrl, and with the write
+        // permission on the plugin administration. Anything else displays the form.
+        if (in_array($cmd, [self::CMD_UPDATE_CONFIGURE, self::CMD_PURGE_CACHE], true)) {
+            $ref_id = (int) ($this->request->getQueryParams()['ref_id'] ?? 0);
+            $is_form_post = $this->request->getMethod() === 'POST'
+                && ($this->request->getQueryParams()['cmd'] ?? '') === 'post';
+            if (! $is_form_post || ! $this->dic->access()->checkAccess('write', '', $ref_id)) {
+                $cmd = self::CMD_CONFIGURE;
+            }
+        }
 
         switch ($cmd) {
             case self::CMD_CONFIGURE:
@@ -92,6 +107,10 @@ class ilDciSkinConfigGUI extends ilPluginConfigGUI
         $cache_input->setOptionTitle($this->plugin->txt('enable_cache'));
         $cache_input->setValue('true');
         $cache_input->setChecked($cache_enabled);
+        // the DciSkin cache relies on ILIAS's global cache: show when it has no effect
+        if (! dciSkin_cache::isPersistent()) {
+            $cache_input->setAlert($this->plugin->txt('cache_inactive'));
+        }
         $form->addItem($cache_input);
 
         $form->addCommandButton(self::CMD_PURGE_CACHE, $this->plugin->txt('purge_cache'));
@@ -104,12 +123,21 @@ class ilDciSkinConfigGUI extends ilPluginConfigGUI
     {
         global $DIC;
 
+        // homepage URL: http(s) URL or path relative to ILIAS only (it is used as a
+        // link target and as a redirection target)
+        $homepage_url = trim((string) ($_POST['dci_homepage_url'] ?? ''));
+        if ($homepage_url !== '' && dciSkin_layout::sanitize_url($homepage_url) === '') {
+            self::configure();
+            $DIC->ui()->mainTemplate()->setOnScreenMessage('failure', $this->plugin->txt('homepage_url_invalid'), true);
+            return;
+        }
+
         if (! empty($_FILES['login_image']['name']) && is_uploaded_file($_FILES['login_image']['tmp_name'])) {
             $this->storeLoginImage($_FILES['login_image']['tmp_name'], $_FILES['login_image']['name']);
         }
 
         $DIC['ilias']->setSetting("dci_cache_enabled", isset($_POST['dci_cache_enabled']) ? 1 : 0);
-        $DIC['ilias']->setSetting("dci_homepage_url", (string)$_POST['dci_homepage_url']);
+        $DIC['ilias']->setSetting("dci_homepage_url", $homepage_url);
 
         self::configure();
 

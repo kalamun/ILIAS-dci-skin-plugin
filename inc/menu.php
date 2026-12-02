@@ -6,6 +6,7 @@
 
     class dciSkin_menu
     {
+    const LANGUAGE_TOKEN = 'dci_lang_token';
 
     public static function apply_mainbar($html)
     {
@@ -17,9 +18,11 @@
         $repositoryTree = $DIC->repositoryTree();
 
         // URL SHORT CODES
+        $user_courses = null;
         if (strpos($html, "#TRAINING_CENTER_URI#") !== false) {
             $centers = [];
-            foreach (self::getCoursesOfUser($user->getId(), false) as $user_course) {
+            $user_courses = self::getCoursesOfUser($user->getId(), false);
+            foreach ($user_courses as $user_course) {
                 $center = $repositoryTree->getParentNodeData($user_course['ref_id']);
                 if (! isset($centers[$center['ref_id']])) {
                     $centers[$center['ref_id']] = $center;
@@ -35,7 +38,7 @@
                 
             } else if (count($centers) === 1) {
                 $my_center_uri = array_values($centers)[0]['permalink'];
-                $html          = str_replace("#TRAINING_CENTER_URI#", "/" . $my_center_uri, $html);
+                $html          = str_replace("#TRAINING_CENTER_URI#", $my_center_uri, $html);
 
             } else {
                 $subelements = [];
@@ -51,8 +54,7 @@
         }
 
         if (strpos($html, "#COURSES_URI#") !== false) {
-            $current_course = dciSkin_tabs::getRootCourse($_GET['ref_id']);
-            $user_courses   = self::getCoursesOfUser($user->getId(), false);
+            $user_courses   = $user_courses ?? self::getCoursesOfUser($user->getId(), false);
 
             if (count($user_courses) === 0) {
                 $html = self::remove_element("#COURSES_URI#", $html);
@@ -60,7 +62,7 @@
             } else if (count($user_courses) === 1) {
                 $ctrl->setParameterByClass("ilrepositorygui", "ref_id", array_values($user_courses)[0]['ref_id']);
                 $my_courses_uri = $ctrl->getLinkTargetByClass("ilrepositorygui", "");
-                $html           = str_replace("#COURSES_URI#", "/" . $my_courses_uri, $html);
+                $html           = str_replace("#COURSES_URI#", $my_courses_uri, $html);
 
             } else {
                 $subelements = [];
@@ -69,7 +71,7 @@
                     $my_courses_uri = $ctrl->getLinkTargetByClass("ilrepositorygui", "");
 
                     $subelements[] = [
-                        "title"     => ilObject::_lookupTitle($user_course['obj_id']),
+                        "title"     => $user_course['title'],
                         "permalink" => $my_courses_uri,
                     ];
                 }
@@ -90,7 +92,18 @@
         // LANGUAGE MENU
         $current_language    = $DIC->language()->getContentLanguage();
         $available_languages = $DIC->language()->getInstalledLanguages();
-        $query_variables     = parse_url($_SERVER['REQUEST_URI'], PHP_URL_QUERY) ?: '';
+
+        // links = current query, without a previous language change nor the ilCtrl
+        // token (a click must not replay the command of the current page)
+        $query_params = $DIC->http()->request()->getQueryParams();
+        unset($query_params['set_language'], $query_params[self::LANGUAGE_TOKEN], $query_params['lang'], $query_params['rtoken']);
+
+        // registered users: the preference is written by check_for_language_update(),
+        // which requires a token bound to the session. Anonymous visitors (login
+        // page): the language of the session is switched by ILIAS itself (?lang=xx).
+        $user = $DIC->user();
+        $is_anonymous = ! $user->getId() || $user->getId() == ANONYMOUS_USER_ID;
+        $token = $is_anonymous ? null : self::get_language_token();
 
         $language_labels = [
             "en" => "English",
@@ -106,9 +119,13 @@
         <div class="dci-language-selector">
         <?php
             foreach ($available_languages as $language) {
+                    $href = '?' . http_build_query(array_merge(
+                        $query_params,
+                        $is_anonymous ? ['lang' => $language] : ['set_language' => $language, self::LANGUAGE_TOKEN => $token]
+                    ));
                     ?>
-            <a href="?<?php echo $query_variables; ?>&set_language=<?php echo $language; ?>" <?php echo $language == $current_language ? 'class="selected"' : ''; ?>>
-            <?php echo $language_labels[$language] ?? $language; ?>
+            <a href="<?php echo htmlspecialchars($href, ENT_QUOTES, 'UTF-8'); ?>" <?php echo $language == $current_language ? 'class="selected"' : ''; ?>>
+            <?php echo htmlspecialchars($language_labels[$language] ?? $language, ENT_QUOTES, 'UTF-8'); ?>
             </a>
             <?php
                 }
@@ -129,7 +146,7 @@
 
         // always display inbox link
         if (strpos($html, "icon-mail") === false) {
-            $inbox_link = "/ilias.php?baseClass=ilMailGUI";
+            $inbox_link = "ilias.php?baseClass=ilMailGUI";
             $inbox_html = '<li class="dci-mainbar-li" role="none">
                 <a href="' . $inbox_link . '">
                 <button class="btn btn-bulky" role="menuitem" aria-haspopup="true">
@@ -145,29 +162,53 @@
         return $html;
     }
 
+    /**
+     * Token of the language links: the CSRF token of ilCtrl for the session.
+     */
+    protected static function get_language_token(): string
+    {
+        static $token = null;
+        $token ??= (new ilCtrlTokenRepository())->getToken()->getToken();
+        return $token;
+    }
+
+    /**
+     * ?set_language=xx&dci_lang_token=... (language selector): writes the language
+     * preference of the registered user, then reloads the page without these
+     * parameters. Only installed languages, only with the session token.
+     */
     public static function check_for_language_update()
     {
-        if (empty((string) $_GET['set_language'])) {
+        static $checked = false;
+        if ($checked || ! isset($_GET['set_language'])) {
             return false;
         }
+        $checked = true;
 
         global $DIC;
         $user = $DIC->user();
-        $db   = $DIC->database();
 
-        $db->manipulateF(
-            "UPDATE usr_pref SET value = %s WHERE keyword = 'language' AND usr_id = %d",
-            [
-                'text',
-                'integer',
-            ], [
-                $db->escape(strtolower($_GET['set_language'])),
-                $user->getId(),
-            ]
-        );
+        $lang  = is_string($_GET['set_language']) ? strtolower($_GET['set_language']) : '';
+        $token = is_string($_GET[self::LANGUAGE_TOKEN] ?? null) ? $_GET[self::LANGUAGE_TOKEN] : '';
 
-        $reload_url = preg_replace("/&set_language=../", "", $_SERVER['REQUEST_URI']);
-        header('Location: ' . $reload_url);
+        if ($lang === ''
+            || ! $user->getId()
+            || $user->getId() == ANONYMOUS_USER_ID
+            || ! in_array($lang, $DIC->language()->getInstalledLanguages(), true)
+            || $token === ''
+            || ! hash_equals(self::get_language_token(), $token)) {
+            return false;
+        }
+
+        $user->writePref('language', $lang);
+        $user->setLanguage($lang);
+
+        $params = $DIC->http()->request()->getQueryParams();
+        unset($params['set_language'], $params[self::LANGUAGE_TOKEN]);
+        $script = basename((string) parse_url((string) ($_SERVER['SCRIPT_NAME'] ?? 'ilias.php'), PHP_URL_PATH)) ?: 'ilias.php';
+        // relative target: ilCtrl prepends ILIAS_HTTP_PATH and ends the request properly
+        $DIC->ctrl()->redirectToURL($script . (count($params) > 0 ? '?' . http_build_query($params) : ''));
+        return true;
     }
 
     public static function remove_empty_elements($html)
@@ -231,7 +272,9 @@
         $inner->setAttribute('class', 'dci-main-slate');
 
         foreach ($elements as $element) {
-            $a = $dom->createElement('a', $element['title']);
+            // text node: a title containing "&" must not be parsed as an entity
+            $a = $dom->createElement('a');
+            $a->appendChild($dom->createTextNode((string) $element['title']));
             $a->setAttribute("href", $element['permalink']);
             $inner->appendChild($a);
         }
@@ -256,17 +299,23 @@
         bool $a_add_path = false
     ): array {
 
-        $from_cache = dciSkin_cache::get('dciSkin_menu::getCoursesOfUser');
+        // the key depends on the user and on the path option
+        $from_cache = dciSkin_cache::get('dciSkin_menu::getCoursesOfUser', (int) $a_add_path, $a_user_id);
         if (dciSkin_cache::is_valid($from_cache)) {
             return $from_cache;
         }
 
         global $DIC;
         $tree = $DIC->repositoryTree();
+        $db   = $DIC->database();
 
         // see ilPDSelectedItemsBlockGUI
 
         $items = ilParticipants::_getMembershipByType($a_user_id, ['crs']);
+        if (count($items) === 0) {
+            dciSkin_cache::add('dciSkin_menu::getCoursesOfUser', [], (int) $a_add_path, $a_user_id);
+            return [];
+        }
 
         $repo_title = $tree->getNodeData(ROOT_FOLDER_ID);
         $repo_title = $repo_title["title"];
@@ -274,22 +323,39 @@
             $repo_title = "Repository"; //$this->lng->txt("repository");
         }
 
-        $references = $lp_obj_refs = [];
+        // references and offline status of all the courses in one query, no full
+        // course objects and no learning progress (only the title and the link are
+        // used by the callers)
+        $course_rows = [];
+        $res = $db->query(
+            "SELECT r.ref_id, r.obj_id, o.offline FROM object_reference r JOIN object_data o ON o.obj_id = r.obj_id"
+            . " WHERE r.deleted IS NULL AND " . $db->in('r.obj_id', $items, false, 'integer') . " ORDER BY r.ref_id"
+        );
+        while ($row = $db->fetchAssoc($res)) {
+            // last reference, as array_pop(ilObject::_getAllReferences())
+            $course_rows[(int) $row['obj_id']] = $row;
+        }
+        $DIC['ilObjDataCache']->preloadObjectCache(array_keys($course_rows));
+        // activation periods of all the courses in one query (read below by reference)
+        ilObjectActivation::preloadData(array_map('intval', array_column($course_rows, 'ref_id')));
+
+        $references = [];
         foreach ($items as $obj_id) {
-            $obj    = ilObjectFactory::getInstanceByObjId($obj_id);
-            $ref_id = ilObject::_getAllReferences($obj_id);
-            if (is_array($ref_id) && count($ref_id)) {
-                $ref_id = array_pop($ref_id);
-                if (! $tree->isDeleted($ref_id)) {
-            if (empty($obj)) {
+            $obj_id = (int) $obj_id;
+            if (! isset($course_rows[$obj_id])) {
+                continue;
+            }
+            $ref_id = (int) $course_rows[$obj_id]['ref_id'];
+
+            if ((int) $course_rows[$obj_id]['offline'] === 1) {
                 continue;
             }
 
-            if ($obj->getOfflineStatus()) {
-                continue;
-            }
-
-            if (! ilObjCourseAccess::_isActivated($obj_id, $visible, false)) {
+            // as ilObjCourseAccess::_isActivated($obj_id, $visible, false), with the
+            // reference already known and the preloaded activation data
+            $activation = ilObjectActivation::getItem($ref_id);
+            if ((int) $activation['timing_type'] === ilObjectActivation::TIMINGS_ACTIVATION
+                && (time() < (int) $activation['timing_start'] || time() > (int) $activation['timing_end'])) {
                 continue;
             }
 
@@ -318,42 +384,18 @@
                 }
                 $references[$ref_id]["path"] = implode(" &rsaquo; ", $path);
             }
-
-            $lp_obj_refs[$obj_id] = $ref_id;
-                }
-            }
         }
 
-        // get lp data for valid courses
+        // The learning objectives and the LP status (ilTrQuery::getObjectsStatusForUser(),
+        // which recomputes the status of every member of the courses) are no longer
+        // computed: nothing reads them.
 
-        if (count($lp_obj_refs)) {
-            // listing the objectives should NOT depend on any LP status / setting
-            foreach ($lp_obj_refs as $obj_id => $ref_id) {
-                // only if set in DB (default mode is not relevant
-                if (ilObjCourse::_lookupViewMode($obj_id) === ilCourseConstants::IL_CRS_VIEW_OBJECTIVE) {
-            $references[$ref_id]["objectives"] = static::parseObjectives($obj_id, $a_user_id);
-                }
-            }
-
-            // LP must be active, personal and not anonymized
-            if (ilObjUserTracking::_enabledLearningProgress() &&
-                ilObjUserTracking::_enabledUserRelatedData() &&
-                ilObjUserTracking::_hasLearningProgressLearner()) {
-                // see ilLPProgressTableGUI
-                $lp_data = ilTrQuery::getObjectsStatusForUser($a_user_id, $lp_obj_refs);
-                foreach ($lp_data as $item) {
-            $ref_id                           = $item["ref_ids"];
-            $references[$ref_id]["lp_status"] = $item["status"];
-                }
-            }
-        }
-
-        dciSkin_cache::add('dciSkin_menu::getCoursesOfUser', $references);
+        dciSkin_cache::add('dciSkin_menu::getCoursesOfUser', $references, (int) $a_add_path, $a_user_id);
 
         return $references;
     }
 
-    protected function parseObjectives(
+    protected static function parseObjectives(
         int $a_obj_id,
         int $a_user_id
     ): array {
@@ -403,7 +445,7 @@
     }
 
     // see ilContainerObjectiveGUI::parseLOUserResults()
-    protected function parseLOUserResults(
+    protected static function parseLOUserResults(
         int $a_course_obj_id,
         int $a_user_id
     ): array {

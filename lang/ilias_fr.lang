@@ -11,3 +11,5 @@ enable_cache#:#Activer le cache
 purge_cache#:#Vider le cache
 cache_purged#:#Le cache a été vidé.
 homepage_url#:#URL de la page d'accueil
+cache_inactive#:#Le cache global d'ILIAS n'est pas actif avec APCu ou Memcached (client.ini.php, section [cache]) : le cache DciSkin n'a aucun effet d'une page à l'autre.
+homepage_url_invalid#:#URL de la page d'accueil invalide : seules les adresses http(s) ou les chemins relatifs à ILIAS sont acceptés.

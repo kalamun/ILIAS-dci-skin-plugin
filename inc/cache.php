@@ -24,6 +24,8 @@ class dciSkin_cache implements Request
     private $user          = false;
     private bool $cache_enabled = false;
     private array $force_refresh = [];
+    /* per-request memory, always active (even when the persistent cache is disabled or void) */
+    private array $memo = [];
 
     public function getContainerKey(): string
     {
@@ -54,9 +56,36 @@ class dciSkin_cache implements Request
         return self::$instance;
     }
 
+    /**
+     * True only if ILIAS's global cache really keeps the data between requests:
+     * global cache activated in client.ini.php AND an APCu or Memcached adaptor
+     * actually available. Otherwise ILIAS silently returns a void container, or
+     * falls back to a per-request (PHPStatic) adaptor, and the DciSkin cache has
+     * no effect.
+     */
+    public static function isPersistent(): bool
+    {
+        $self = self::instance();
+        $container = $self->cache;
+
+        if ($container === null || $container instanceof \ILIAS\Cache\Container\VoidContainer) {
+            return false;
+        }
+
+        switch ($container->getAdaptorName()) {
+            case \ILIAS\Cache\Config::APCU:
+                return function_exists('apcu_fetch') && filter_var(ini_get('apc.enabled'), FILTER_VALIDATE_BOOL);
+            case \ILIAS\Cache\Config::MEMCACHED:
+                return class_exists(\Memcached::class);
+            default:
+                return false;
+        }
+    }
+
     public static function purgeCache(): bool
     {
         $self = self::instance();
+        $self->memo = [];
 
         try {
             $self->cache->flush();
@@ -89,11 +118,15 @@ class dciSkin_cache implements Request
             return;
         }
 
-        /* after having closed the course modal */
+        /* after having closed the course modal: the progress may have changed.
+           The cached entries of these types are ignored (and rewritten) for the
+           whole request. */
         if (! empty($_GET['reloadCard'])) {
             $self->force_refresh = [
-                'dciSkin_tabs::getCourseTabs'  => true,
-                'dciSkin_tabs::getCardsOnPage' => true,
+                'dciSkin_tabs::getCourseTabs'       => true,
+                'dciSkin_tabs::getCardsOnPage'      => true,
+                'dciCourse::get_mandatory_objects'  => true,
+                'dciSkin_menu::getCoursesOfUser'    => true,
             ];
         }
     }
@@ -119,16 +152,15 @@ class dciSkin_cache implements Request
     {
         $self = self::instance();
 
+        $key = $self->build_key($type, $object_id, $user_id);
+        $self->memo[$key] = $value;
+
         if (empty($self->cache_enabled)) {
             return false;
         }
 
-        if (isset($self->force_refresh[$type])) {
-            unset($self->force_refresh[$type]);
-        }
-
         try {
-            $self->cache->set($self->build_key($type, $object_id, $user_id), $value, $ttl ?? self::DEFAULT_TTL);
+            $self->cache->set($key, $value, $ttl ?? self::DEFAULT_TTL);
             return true;
         } catch (\Throwable $e) {
             error_log('[DciSkin] cache::add() failed: ' . $e->getMessage());
@@ -140,17 +172,20 @@ class dciSkin_cache implements Request
     {
         $self = self::instance();
 
+        $key = $self->build_key($type, $object_id, $user_id);
+        if (array_key_exists($key, $self->memo)) {
+            return $self->memo[$key];
+        }
+
         if (empty($self->cache_enabled)) {
             return self::CACHE_INVALID_RETURN_VALUE;
         }
 
         if (isset($self->force_refresh[$type])) {
-            unset($self->force_refresh[$type]);
             return self::CACHE_INVALID_RETURN_VALUE;
         }
 
         try {
-            $key = $self->build_key($type, $object_id, $user_id);
             if (! $self->cache->has($key)) {
                 return self::CACHE_INVALID_RETURN_VALUE;
             }
@@ -161,7 +196,12 @@ class dciSkin_cache implements Request
             return self::CACHE_INVALID_RETURN_VALUE;
         }
 
-        return $value ?? self::CACHE_INVALID_RETURN_VALUE;
+        if ($value === null) {
+            return self::CACHE_INVALID_RETURN_VALUE;
+        }
+
+        $self->memo[$key] = $value;
+        return $value;
     }
 
     public static function is_valid($value)
