@@ -21,6 +21,7 @@
         if (! $has_shortcode
             && strpos($html, "{BODY_CLASS}") === false
             && strpos($html, "{SKIN_URI}") === false
+            && strpos($html, "{DOM_JS_VERSION}") === false
             && strpos($html, "{DCI_HOMEPAGE_URL}") === false
             && strpos($html, "{LANGUAGE_SELECTOR}") === false) {
             return $html;
@@ -35,6 +36,12 @@
 
         // relative to ILIAS_HTTP_PATH, like the core skin resources
         $html = str_replace("{SKIN_URI}", "./Customizing/skin/dci", $html);
+
+        // cache busting for the skin's script: changes whenever dom.js is modified
+        if (strpos($html, "{DOM_JS_VERSION}") !== false) {
+            $dom_js = __DIR__ . '/../../../../../../../skin/dci/js/dom.js';
+            $html = str_replace("{DOM_JS_VERSION}", (string) (@filemtime($dom_js) ?: 0), $html);
+        }
 
         $html = str_replace("{DCI_HOMEPAGE_URL}", htmlspecialchars(self::get_homepage_url(), ENT_QUOTES, 'UTF-8'), $html);
 
