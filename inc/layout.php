@@ -348,33 +348,115 @@
                             && stripos($value, 'url') === false;
                     }
 
+                    /**
+                     * Moves the course banner of the TopBanner plugin (.xtb-banner, rendered
+                     * inside #ilContentContainer) into the empty <div class="dci-course-cover">
+                     * of the skin's tpl.standardpage.html, so the page is served with the
+                     * banner where it belongs instead of dom.js moving it after load (which
+                     * pushed the whole content down).
+                     *
+                     * $html is the whole page: the "template_get" output of tpl.standardpage.html.
+                     * The page is not parsed and serialised again (libxml would rewrite the
+                     * HTML5 page, its inline scripts and entities): the banner block is cut out
+                     * with a balanced <div>/</div> scan. Anything unexpected leaves $html as is,
+                     * and dom.js still moves the banner as before.
+                     */
                     public static function apply_cover($html)
                     {
-                        // Nothing is moved without both blocks: the page is not parsed and
-                        // serialised again, only its doctype is removed as the serialisation
-                        // below does (same document mode in the browser).
-                        if (strpos($html, 'dci-cover') === false || strpos($html, 'dci-course-cover') === false) {
-                            return preg_replace('/<!DOCTYPE[^>]*>/i', "", $html);
+                        $wrapper = '<div class="dci-course-cover"></div>';
+                        $wrapper_pos = strpos($html, $wrapper);
+                        if ($wrapper_pos === false || strpos($html, 'xtb-banner') === false) {
+                            return $html;
                         }
 
-                        $dom            = new DomDocument();
-                        $internalErrors = libxml_use_internal_errors(true);
-                        $dom->loadHTML('<?xml encoding="utf-8" ?>' . $html);
-                        libxml_use_internal_errors($internalErrors);
-                        $finder = new DomXPath($dom);
-
-                        // remove card container
-                        $cover         = $finder->query('//div[contains(@id, "il_center_col")]//div[contains(@class, "dci-cover")]');
-                        $cover_wrapper = $finder->query('//div[contains(@class, "dci-course-cover")]');
-                        if (! empty($cover_wrapper[0]) && ! empty($cover[0])) {
-                            $cover_wrapper[0]->appendChild($cover[0]);
+                        if (! preg_match('/<div\b[^>]*\bclass="[^"]*\bxtb-banner\b[^"]*"[^>]*>/i', $html, $match, PREG_OFFSET_CAPTURE, $wrapper_pos + strlen($wrapper))) {
+                            return $html;
+                        }
+                        $start = $match[0][1];
+                        $end = self::find_closing_div($html, $start + strlen($match[0][0]));
+                        if ($end === null) {
+                            return $html;
                         }
 
-                        $html = str_replace('<?xml encoding="utf-8" ?>', "", $dom->saveHTML());
-                        $html = preg_replace('/<!DOCTYPE[^>]*>/i', "", $html);
-                        $html = str_replace("<html><body>", "", $html);
-                        $html = str_replace("</body></html>", "", $html);
+                        $banner = substr($html, $start, $end - $start);
+                        $html = substr($html, 0, $start) . substr($html, $end);
 
-                        return $html;
+                        // the wrapper is before the banner: its offset is unchanged
+                        $insert_at = $wrapper_pos + strlen('<div class="dci-course-cover">');
+                        return substr($html, 0, $insert_at) . $banner . substr($html, $insert_at);
+                    }
+
+                    /**
+                     * Offset just after the </div> closing the element whose content starts
+                     * at $offset, or null if the tags are not balanced.
+                     */
+                    protected static function find_closing_div($html, $offset)
+                    {
+                        $depth = 1;
+                        while (preg_match('/<div\b|<\/div\s*>/i', $html, $tag, PREG_OFFSET_CAPTURE, $offset)) {
+                            $offset = $tag[0][1] + strlen($tag[0][0]);
+                            if ($tag[0][0][1] === '/') {
+                                if (--$depth === 0) {
+                                    return $offset;
+                                }
+                            } else {
+                                $depth++;
+                            }
+                        }
+                        return null;
+                    }
+
+                    /**
+                     * Moves the plugin stylesheets that are printed inside <body> (TopBanner's
+                     * topbanner.css next to the banner, Splide's CSS appended to the content by
+                     * apply_vendor_assets(), possibly several times) to the end of <head>, once
+                     * each and in the same order: the content they style is then never painted
+                     * before them, wherever it sits in the page. The Splide script goes to
+                     * <head> too, deferred: it still runs before DOMContentLoaded, when the
+                     * banner's inline script mounts the carousel.
+                     *
+                     * $html is the whole page (see apply_cover()).
+                     */
+                    public static function hoist_plugin_assets($html)
+                    {
+                        $head_end = stripos($html, '</head>');
+                        $body_start = $head_end === false ? false : stripos($html, '<body', $head_end);
+                        if ($body_start === false) {
+                            return $html;
+                        }
+
+                        $head = substr($html, 0, $head_end);
+                        $body = substr($html, $body_start);
+                        $tags = [];
+
+                        $body = preg_replace_callback(
+                            '/<link\b[^>]*\brel="stylesheet"[^>]*\bhref="([^"]*Customizing\/global\/plugins\/[^"]*)"[^>]*>/i',
+                            function ($m) use (&$tags, $head) {
+                                if (strpos($head, $m[1]) === false) {
+                                    $tags[$m[1]] = $m[0];
+                                }
+                                return '';
+                            },
+                            $body
+                        );
+
+                        $body = preg_replace_callback(
+                            '/<script\b[^>]*\bsrc="([^"]*\/DciSkin\/js\/splide\.min\.js)"[^>]*><\/script>/i',
+                            function ($m) use (&$tags, $head) {
+                                if (strpos($head, $m[1]) === false) {
+                                    $tags[$m[1]] = '<script defer src="' . $m[1] . '"></script>';
+                                }
+                                return '';
+                            },
+                            $body
+                        );
+
+                        if ($tags === []) {
+                            return $html;
+                        }
+
+                        return $head . "\t" . implode("\n\t", $tags) . "\n"
+                            . substr($html, $head_end, $body_start - $head_end)
+                            . $body;
                     }
             }

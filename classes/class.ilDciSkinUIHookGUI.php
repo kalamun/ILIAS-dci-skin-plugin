@@ -187,6 +187,29 @@ class ilDciSkinUIHookGUI extends ilUIHookPluginGUI
                 }
             }
 
+            // The whole page (skin's tpl.standardpage.html, rendered): for every user
+            // of the skin, as dom.js did it for everyone, put the course banner in its
+            // final place and the plugin assets in <head> before the page is sent, so
+            // nothing moves once it is displayed.
+            if ($a_part === "template_get"
+                && ($a_par["tpl_id"] ?? "") === "components/ILIAS/UI/src/templates/default/Layout/tpl.standardpage.html"
+                && ! empty($a_par["html"])) {
+                $html = $a_par["html"];
+                foreach ([
+                    'apply_cover' => fn($h) => dciSkin_layout::apply_cover($h),
+                    'hoist_plugin_assets' => fn($h) => dciSkin_layout::hoist_plugin_assets($h),
+                ] as $step => $fn) {
+                    try {
+                        $html = $fn($html);
+                    } catch (\Throwable $e) {
+                        error_log('[DciSkin] standard page step ' . $step . '() failed: ' . $e->getMessage());
+                    }
+                }
+                return $html === $a_par["html"]
+                    ? ["mode" => ilUIHookPluginGUI::KEEP, "html" => ""]
+                    : ["mode" => ilUIHookPluginGUI::REPLACE, "html" => $html];
+            }
+
             // Administrators and tutors keep the standard content, but the layout
             // placeholders of the skin templates ({SKIN_URI}, {BODY_CLASS},
             // {DCI_HOMEPAGE_URL}, {LANGUAGE_SELECTOR}, {DCI_COURSE_MENU}) must be
@@ -224,7 +247,6 @@ class ilDciSkinUIHookGUI extends ilUIHookPluginGUI
                     foreach ([
                         'apply_custom_placeholders' => fn($h) => dciSkin_layout::apply_custom_placeholders($h),
                         'apply_custom_style' => fn($h) => dciSkin_layout::apply_custom_style($h),
-                        'apply_cover' => fn($h) => dciSkin_layout::apply_cover($h),
                         'apply_vendor_assets' => fn($h) => dciSkin_layout::apply_vendor_assets($h, $this->getPluginObject()->getRelativeDirectory()),
                     ] as $step => $fn) {
                         try {
