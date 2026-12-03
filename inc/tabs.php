@@ -13,8 +13,11 @@ class dciSkin_tabs
             $tabs = static::getCourseTabs();
             $output = "";
             if (!empty($tabs)) {
-                $output  = '<div class="dci-course-tabs-inner">';
-                $output .= static::print_tabs_node($tabs);
+                $nodes = static::print_tabs_node($tabs);
+                // only the course itself listed: the skin starts the sidebar closed
+                $is_empty = substr_count($nodes, '<li ') <= 1;
+                $output  = '<div class="dci-course-tabs-inner' . ($is_empty ? ' is-empty' : '') . '">';
+                $output .= $nodes;
                 $output .= '</div>';
             }
 
