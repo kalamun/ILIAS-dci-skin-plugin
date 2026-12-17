@@ -62,7 +62,7 @@
             } else if (count($user_courses) === 1) {
                 $ctrl->setParameterByClass("ilrepositorygui", "ref_id", array_values($user_courses)[0]['ref_id']);
                 $my_courses_uri = $ctrl->getLinkTargetByClass("ilrepositorygui", "");
-                $html           = str_replace("#COURSES_URI#", $my_courses_uri, $html);
+                $html           = str_replace("#COURSES_URI#", '/' . $my_courses_uri, $html);
 
             } else {
                 $subelements = [];
