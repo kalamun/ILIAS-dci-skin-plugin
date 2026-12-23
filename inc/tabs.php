@@ -14,8 +14,8 @@ class dciSkin_tabs
             $output = "";
             if (!empty($tabs)) {
                 $nodes = static::print_tabs_node($tabs);
-                // only the course itself listed: the skin starts the sidebar closed
-                $is_empty = substr_count($nodes, '<li ') <= 1;
+                // only the course and its own page listed: the skin starts the sidebar closed
+                $is_empty = substr_count($nodes, '<li ') <= 2;
                 $output  = '<div class="dci-course-tabs-inner' . ($is_empty ? ' is-empty' : '') . '">';
                 $output .= $nodes;
                 $output .= '</div>';
@@ -161,7 +161,8 @@ class dciSkin_tabs
     protected static function setCurrentPage($tabs, $current_ref_id)
     {
         foreach ($tabs as $i => $tab) {
-            $tabs[$i]['current_page'] = $current_ref_id !== null && $tab['ref_id'] == $current_ref_id;
+            // the root only is the course header: its page is listed right below it
+            $tabs[$i]['current_page'] = empty($tab['root']) && $current_ref_id !== null && $tab['ref_id'] == $current_ref_id;
             if (! empty($tab['childs'])) {
                 $tabs[$i]['childs'] = static::setCurrentPage($tab['childs'], $current_ref_id);
             }
@@ -217,7 +218,7 @@ class dciSkin_tabs
                     "title"           => $root_course["title"],
                     "permalink"       => $permalink,
                     "current_page"    => false,
-                    "order"           => 0,
+                    "order"           => -2,
                     "root"            => true,
                     "parent_id"       => 0,
                     "cards"           => 0,
@@ -227,6 +228,31 @@ class dciSkin_tabs
                     "childs"          => [],
                     "completed"       => false,
                 ],
+            ];
+
+            // the page of the course itself, listed as a normal page just below the
+            // course: titled by the H1 of the page, when it has one
+            $course_cards     = static::getCardsOnPage($obj_id);
+            $course_mandatory = array_filter($course_cards, fn($card) => isset($mandatory_objects_status[$card['obj_id']]));
+            $course_completed = array_filter($course_cards, fn($card) => isset($mandatory_objects_status[$card['obj_id']]) && ! empty($card['completed']));
+            $course_h1        = static::getPageH1($obj_id);
+            $tabs[] = [
+                "id"              => $root_course['ref_id'],
+                "ref_id"          => $root_course['ref_id'],
+                "obj_id"          => $obj_id,
+                "title"           => $course_h1 !== "" ? $course_h1 : $root_course["title"],
+                "permalink"       => $permalink,
+                "current_page"    => false,
+                "order"           => -1,
+                "root"            => false,
+                "parent_id"       => $root_course['ref_id'],
+                "cards"           => count($course_cards),
+                "cards_mandatory" => count($course_mandatory),
+                "cards_completed" => count($course_completed),
+                "completed"       => count($course_completed) === count($course_cards),
+                "show_anchors"    => true,
+                "childs"          => [],
+                "locked"          => false,
             ];
         }
             
@@ -558,6 +584,29 @@ class dciSkin_tabs
         dciSkin_cache::add('dciSkin_tabs::getCardsOnPage', $ids, $obj_id);
 
         return $ids;
+    }
+
+    /**
+     * Text of the first H1 that is a direct child of the page ("" when there is none)
+     */
+    public static function getPageH1($obj_id)
+    {
+        $page_content = static::getPageContent($obj_id);
+        if (empty($page_content)) {
+            return "";
+        }
+
+        $dom            = new DomDocument();
+        $dom->version   = "1.0";
+        $dom->encoding  = "utf-8";
+        $internalErrors = libxml_use_internal_errors(true);
+        $dom->loadXML($page_content);
+        libxml_use_internal_errors($internalErrors);
+
+        $finder = new DOMXPath($dom);
+        $h1     = $finder->query('/PageObject/PageContent/Paragraph[@Characteristic="Headline1"]')[0] ?? null;
+
+        return $h1 ? trim($h1->textContent) : "";
     }
 
     public static function getH1($obj_id, $fallback)
